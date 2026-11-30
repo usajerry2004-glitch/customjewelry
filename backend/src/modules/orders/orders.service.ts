@@ -21,7 +21,7 @@ import { EmailService } from '../email/email.service';
 import { OrderFilterDto } from './dto/order-filter.dto';
 import { SkuService } from '../sku/sku.service';
 import { withPlatingNote } from '../../database/entities/plating-note';
-import { DS_ORDER_EMAIL, isDsOrder, withDsNote } from '../../database/entities/ds-order';
+import { DS_ORDER_EMAIL, DS_ORDER_SQL, isDsOrder, withDsNote } from '../../database/entities/ds-order';
 import { STANDING_FACTORY_RECIPIENTS } from './factory-notification-recipients';
 import { formatMoney } from '../../common/format-money.util';
 import { buildFactoryOrderPdf } from './factory-order-pdf.util';
@@ -714,7 +714,7 @@ export class OrdersService implements OnModuleInit {
       const candidates = await this.orderRepo.createQueryBuilder('o')
         .select(['o.id', 'o.poNumber', 'o.storeName', 'o.customerEmail', 'o.customerNotes'])
         .where('o.status NOT IN (:...closed)', { closed: [OrderStatus.COMPLETED, OrderStatus.CANCELLED, OrderStatus.SHIPPED] })
-        .andWhere(`(LOWER(TRIM(o."customerEmail")) = :dsEmail OR o."storeName" ~* '\\mkira\\s*ds\\M')`, { dsEmail: DS_ORDER_EMAIL })
+        .andWhere(DS_ORDER_SQL('o'), { dsEmail: DS_ORDER_EMAIL })
         .getMany();
       const tagged: string[] = [];
       for (const o of candidates) {
@@ -3549,13 +3549,17 @@ export class OrdersService implements OnModuleInit {
             return q.getMany();
           })()
         : none,
-      // Factory: still in VPO Issued > 6 days since it was issued
+      // Factory: still in VPO Issued > 6 days since it was issued (7 days for
+      // Kira DS orders)
       [UserRole.FACTORY_MANAGER, UserRole.FACTORY_VIEWER, UserRole.ADMIN].includes(role as UserRole)
         ? (() => {
             const q = this.orderRepo.createQueryBuilder('o')
               .where('o.isArchived = false')
               .andWhere('o.status = :s', { s: OrderStatus.VPO_ISSUED })
-              .andWhere('o."vpoIssuedAt" IS NOT NULL AND o."vpoIssuedAt" < :d', { d: daysAgo(6) });
+              .andWhere(
+                `o."vpoIssuedAt" IS NOT NULL AND (o."vpoIssuedAt" < :d7 OR (o."vpoIssuedAt" < :d6 AND NOT (${DS_ORDER_SQL('o')})))`,
+                { d6: daysAgo(6), d7: daysAgo(7), dsEmail: DS_ORDER_EMAIL },
+              );
             if (role === UserRole.FACTORY_MANAGER || role === UserRole.FACTORY_VIEWER) {
               q.andWhere('o.assignedFactory = :assignedFactory', { assignedFactory: user.assignedFactory ?? null });
             }
@@ -3576,7 +3580,7 @@ export class OrdersService implements OnModuleInit {
     });
     vpoOverdueFactory.forEach(o => {
       if (!results.find(r => r.id === o.id))
-        results.push({ ...o, priorityReason: 'In VPO stage — over 6 days since issued', priorityLevel: 'MEDIUM' });
+        results.push({ ...o, priorityReason: isDsOrder(o) ? 'In VPO stage — over 1 week since issued (DS order)' : 'In VPO stage — over 6 days since issued', priorityLevel: 'MEDIUM' });
     });
 
     const LEVEL_ORDER = { CRITICAL: 0, HIGH: 1, MEDIUM: 2 };

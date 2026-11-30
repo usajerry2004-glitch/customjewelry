@@ -1,10 +1,12 @@
 import React, { useEffect, useState } from 'react';
+import { isDsOrder } from '../utils/types';
 
 // Staff-only deadline chips shown beside the PO number on the order page.
 // Targets (calendar time):
 //   CAD           — first design CAD within 24 hours of moving to CAD In Progress
 //   Stone         — stone received within 2 days of the supplier being assigned
 //   Manufacturing — manufactured within 6 days of the VPO being issued
+//                   (1 week for Kira DS orders)
 // Each chip turns amber in the last quarter of its window and red once overdue.
 
 const HOUR = 3600_000;
@@ -16,6 +18,9 @@ interface DeadlineOrder {
   vpoIssuedAt?: string | null;
   supplySource?: string | null;
   stoneStatus?: string | null;
+  storeName?: string;
+  customerEmail?: string;
+  isDsOrder?: boolean;
 }
 interface DeadlineCad { createdAt: string; designerNotes?: string | null }
 interface DeadlineEvent { action: string; toStatus?: string; createdAt: string }
@@ -61,7 +66,9 @@ function buildDeadlines(order: DeadlineOrder, cads: DeadlineCad[], events: Deadl
     }
 
     // Manufacturing — from VPO issued until the order is marked Manufactured.
-    if (vpoAt) list.push({ key: 'mfg', label: 'Manufacturing', title: 'Manufacturing due', rule: '6 days from VPO issued', start: vpoAt, due: new Date(vpoAt.getTime() + 6 * DAY) });
+    // Kira DS orders get a week instead of 6 days.
+    const mfgDays = isDsOrder(order) ? 7 : 6;
+    if (vpoAt) list.push({ key: 'mfg', label: 'Manufacturing', title: 'Manufacturing due', rule: `${mfgDays === 7 ? '1 week' : '6 days'} from VPO issued${mfgDays === 7 ? ' (DS order)' : ''}`, start: vpoAt, due: new Date(vpoAt.getTime() + mfgDays * DAY) });
   }
   return list;
 }

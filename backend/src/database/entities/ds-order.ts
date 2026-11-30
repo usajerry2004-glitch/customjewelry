@@ -18,6 +18,10 @@ export function isDsOrder(o: DsFields): boolean {
     || /\bkira\s*ds\b/i.test(o.storeName || '');
 }
 
+// SQL version of isDsOrder() for query builders — bind :dsEmail to DS_ORDER_EMAIL.
+export const DS_ORDER_SQL = (alias: string) =>
+  `(COALESCE(LOWER(TRIM(${alias}."customerEmail")), '') = :dsEmail OR COALESCE(${alias}."storeName", '') ~* '\\mkira\\s*ds\\M')`;
+
 // Returns the order note with the IGI line added at the top (or the old
 // wording replaced), or null when it's not a DS order or nothing changes.
 export function withDsNote(o: DsFields & { customerNotes?: string | null }): string | null {
