@@ -21,6 +21,12 @@ export interface EmailPayload {
   replyTo?: string;
 }
 
+// Addresses that never receive any email from this system, whatever the alert.
+// ds.orders@ is the placeholder customer on every Kira DS (dropship) order —
+// the partner's own systems track those orders, so the per-order customer
+// alerts (order received, CAD ready, shipped, …) were just inbox noise.
+const BLOCKED_RECIPIENTS = new Set(['ds.orders@kirajewels.one']);
+
 // Customer's email reply, quoted in an admin alert.
 function quoteBlock(text: string): string {
   const t = text.length > 1500 ? text.slice(0, 1500) + '…' : text;
@@ -58,7 +64,12 @@ export class EmailService {
     }
 
     try {
-      const requested = Array.isArray(payload.to) ? payload.to : [payload.to];
+      const requested = (Array.isArray(payload.to) ? payload.to : [payload.to])
+        .filter(e => !BLOCKED_RECIPIENTS.has((e || '').trim().toLowerCase()));
+      if (!requested.length) {
+        this.logger.log(`Email skipped (only blocked recipients): "${payload.subject}"`);
+        return false;
+      }
       let recipients = requested;
       if (!payload.bypassOptOut) {
         const optedOut = await this.userRepo.find({
