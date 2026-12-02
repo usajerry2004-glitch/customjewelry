@@ -1493,7 +1493,7 @@ export class OrdersService implements OnModuleInit {
   // tab counts (getStatusCounts) — everything except status/cadSubFilter/
   // stoneSubFilter, which each caller applies on its own terms.
   private applyCommonFilters(qb: SelectQueryBuilder<Order>, filters: Pick<OrderFilterDto, 'assignedFactory' | 'supplySource' | 'hasCustomerMessage' | 'specialWebOrder' | 'igiNeeded' | 'search' | 'dateFrom' | 'dateTo'>): void {
-    if (filters.igiNeeded === 'true') qb.andWhere(DS_ORDER_SQL('order'), { dsEmail: DS_ORDER_EMAIL });
+    if (filters.igiNeeded === 'true') qb.andWhere(DS_ORDER_SQL('"order"'), { dsEmail: DS_ORDER_EMAIL });
     if (filters.assignedFactory) qb.andWhere('order.assignedFactory = :assignedFactory', { assignedFactory: filters.assignedFactory });
     if (filters.supplySource) qb.andWhere('order.supplySource = :filterSupplySource', { filterSupplySource: filters.supplySource });
     if (filters.specialWebOrder === 'true') qb.andWhere('order.externalSource = :specialWebSource', { specialWebSource: 'Special Web Order' });

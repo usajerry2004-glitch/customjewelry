@@ -19,6 +19,7 @@ export function isDsOrder(o: DsFields): boolean {
 }
 
 // SQL version of isDsOrder() for query builders — bind :dsEmail to DS_ORDER_EMAIL.
+// The alias goes into raw SQL as-is: pass a reserved word like order quoted ('"order"').
 export const DS_ORDER_SQL = (alias: string) =>
   `(COALESCE(LOWER(TRIM(${alias}."customerEmail")), '') = :dsEmail OR COALESCE(${alias}."storeName", '') ~* '\\mkira\\s*ds\\M')`;
 
