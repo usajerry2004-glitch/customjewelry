@@ -529,13 +529,17 @@ export default function OrdersPage() {
   const handleExportCsv = async (igiOnly = false) => {
     setExportingCsv(igiOnly ? 'igi' : 'all');
     try {
-      const useVpoExport = EXPORTABLE_STATUSES.includes(statusFilter);
-      const params = useVpoExport ? new URLSearchParams({ status: statusFilter }) : buildFilterParams();
+      // IGI Needed ignores the current tab and filters: it's every (non-archived)
+      // IGI Needed order this account can see — factory accounts are still
+      // limited to their own factory's orders server-side.
+      const useVpoExport = !igiOnly && EXPORTABLE_STATUSES.includes(statusFilter);
+      const params = igiOnly
+        ? new URLSearchParams({ igiNeeded: 'true', sortOrder })
+        : (useVpoExport ? new URLSearchParams({ status: statusFilter }) : buildFilterParams());
       if (useVpoExport) {
         if (dateFrom) params.set('dateFrom', dateFrom);
         if (dateTo) params.set('dateTo', dateTo);
       }
-      if (igiOnly) params.set('igiNeeded', 'true');
       const endpoint = useVpoExport ? 'export/csv' : 'export/list-csv';
       const res = await apiFetch(`${API}/orders/${endpoint}?${params}`);
       if (!res.ok) {
@@ -552,7 +556,7 @@ export default function OrdersPage() {
         : ((isFactoryManager || isFactoryViewer) ? 'orders-mine' : 'orders'));
       const a = document.createElement('a');
       a.href = url;
-      a.download = (dateFrom || dateTo)
+      a.download = (!igiOnly && (dateFrom || dateTo))
         ? `${namePrefix}-${dateFrom || today}-${dateTo || today}.csv`
         : `${namePrefix}-${today}.csv`;
       document.body.appendChild(a);
@@ -1306,8 +1310,8 @@ export default function OrdersPage() {
               onClick={() => handleExportCsv(true)}
               disabled={!!exportingCsv}
               title={(isFactoryManager || isFactoryViewer)
-                ? 'Export your assigned IGI Needed (Kira DS) orders in this tab as CSV'
-                : 'Export the IGI Needed (Kira DS) orders in this tab as CSV'}
+                ? 'Export all your assigned IGI Needed (Kira DS) orders as CSV'
+                : 'Export all IGI Needed (Kira DS) orders as CSV (ignores the current tab and filters)'}
               style={{
                 padding: '5px 14px', borderRadius: '20px', fontSize: '12px', fontWeight: 600,
                 cursor: exportingCsv ? 'default' : 'pointer', background: 'var(--bg-card)', color: 'var(--navy)', border: '1px solid var(--navy)',
