@@ -644,6 +644,11 @@ export class CadService {
       this.logEvent(order.id, 'STATUS_CHANGE', { id: approverId, email: approvedBy }, statusBeforeApproval, OrderStatus.VPO_ISSUED,
         `Customer approved CAD — SKU ${skuNumber}, VPO auto-issued`);
 
+      // If a factory was already set (e.g. VPO reissued after a revert to CAD),
+      // the order is on the factory's portal now — make sure they're emailed.
+      await this.ordersService.notifyFactoryIfAlreadyAssigned(order.id, { id: approverId, email: approvedBy })
+        .catch(err => this.logger.warn(`Factory alert on VPO issue failed for ${order.poNumber}:`, err));
+
       // Order is VPO_ISSUED but not yet routed to any factory/stone supplier —
       // Admin/Authorizer must complete "Assign Supplier" before it's visible to
       // any Factory/Stone Manager. Same two-step flow as the manual VPO path in

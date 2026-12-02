@@ -2643,6 +2643,11 @@ export class OrdersService implements OnModuleInit {
       const vpoOrder = await this.update(id, { status, quotedCost: finalPrice, customerCode, vpoIssuedAt: new Date() }, user);
       this.logEvent(id, 'STATUS_CHANGE', user, existing.status, status);
 
+      await this.notifyFactoryIfAlreadyAssigned(id, user).catch(err => {
+        this.logger.warn(`Factory alert on VPO issue failed for ${vpoOrder.poNumber}:`, err);
+        Sentry.captureException(err);
+      });
+
       // Email customer: design approved, in production
       if (vpoOrder.customerEmail) {
         this.emailService.sendOrderInProduction({
@@ -3215,6 +3220,21 @@ export class OrdersService implements OnModuleInit {
         `Order ${saved.poNumber} (factory "${factory}") — unexpected error: ${(err as Error)?.message ?? err}`,
       );
     });
+  }
+
+  // Called right after an order reaches VPO_ISSUED. Normally the factory is
+  // picked afterwards via Assign Supplier, which emails it. But when the
+  // factory is already set at that moment — VPO reissued after a revert to
+  // CAD, or the factory chosen while the order was still in CAD — the order
+  // went straight onto the factory's portal with no email and no
+  // SUPPLIER_ASSIGNED event, so the daily digest skipped it too (PO 1403).
+  // This sends the same alert and logs the event so tonight's digest has it.
+  async notifyFactoryIfAlreadyAssigned(orderId: string, user?: { id?: string; email: string; role?: string }): Promise<void> {
+    const order = await this.orderRepo.findOne({ where: { id: orderId } });
+    if (!order || order.status !== OrderStatus.VPO_ISSUED || !order.assignedFactory) return;
+    this.logEvent(orderId, 'SUPPLIER_ASSIGNED', user, undefined, undefined,
+      `Factory: ${order.assignedFactory} — already set when VPO was issued`);
+    await this.notifyFactoryAssigned(order, order.assignedFactory);
   }
 
   // Admin/Authorizer only — routes an already-approved (VPO_ISSUED) order to a
