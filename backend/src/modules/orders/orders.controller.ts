@@ -270,11 +270,12 @@ export class OrdersController {
     @Query('dateTo') dateTo: string | undefined,
     @Query('orderIds') orderIdsParam: string | undefined,
     @Query('status') status: string | undefined,
+    @Query('igiNeeded') igiNeeded: string | undefined,
     @Request() req: any,
     @Res() res: Response,
   ) {
     const orderIds = orderIdsParam ? orderIdsParam.split(',').map(s => s.trim()).filter(Boolean) : undefined;
-    const csv = await this.ordersService.exportVpoIssuedCsv(dateFrom, dateTo, req.user, orderIds, status as OrderStatus);
+    const csv = await this.ordersService.exportVpoIssuedCsv(dateFrom, dateTo, req.user, orderIds, status as OrderStatus, igiNeeded === 'true');
     const today = new Date().toISOString().slice(0, 10);
     const factorySuffix = (req.user?.role === UserRole.FACTORY_MANAGER || req.user?.role === UserRole.FACTORY_VIEWER) && req.user?.assignedFactory
       ? `-${String(req.user.assignedFactory).toLowerCase().replace(/_/g, '-')}`

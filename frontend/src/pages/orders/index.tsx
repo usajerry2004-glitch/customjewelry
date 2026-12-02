@@ -524,9 +524,10 @@ export default function OrdersPage() {
   // - Every other tab (All, New, CAD In Progress, or any sub-filter) exports
   //   whatever the list is actually showing right now, via the same filters
   //   the page itself uses.
-  const [exportingCsv, setExportingCsv] = useState(false);
-  const handleExportCsv = async () => {
-    setExportingCsv(true);
+  // igiOnly → same export, limited to "IGI Needed" (Kira DS) orders.
+  const [exportingCsv, setExportingCsv] = useState<false | 'all' | 'igi'>(false);
+  const handleExportCsv = async (igiOnly = false) => {
+    setExportingCsv(igiOnly ? 'igi' : 'all');
     try {
       const useVpoExport = EXPORTABLE_STATUSES.includes(statusFilter);
       const params = useVpoExport ? new URLSearchParams({ status: statusFilter }) : buildFilterParams();
@@ -534,6 +535,7 @@ export default function OrdersPage() {
         if (dateFrom) params.set('dateFrom', dateFrom);
         if (dateTo) params.set('dateTo', dateTo);
       }
+      if (igiOnly) params.set('igiNeeded', 'true');
       const endpoint = useVpoExport ? 'export/csv' : 'export/list-csv';
       const res = await apiFetch(`${API}/orders/${endpoint}?${params}`);
       if (!res.ok) {
@@ -545,9 +547,9 @@ export default function OrdersPage() {
       const url = URL.createObjectURL(blob);
       const today = new Date().toISOString().slice(0, 10);
       const statusSlug = statusFilter.toLowerCase().replace(/_/g, '-');
-      const namePrefix = useVpoExport
+      const namePrefix = (igiOnly ? 'igi-needed-' : '') + (useVpoExport
         ? ((isFactoryManager || isFactoryViewer) ? `${statusSlug}-orders-mine` : `${statusSlug}-orders`)
-        : ((isFactoryManager || isFactoryViewer) ? 'orders-mine' : 'orders');
+        : ((isFactoryManager || isFactoryViewer) ? 'orders-mine' : 'orders'));
       const a = document.createElement('a');
       a.href = url;
       a.download = (dateFrom || dateTo)
@@ -1301,8 +1303,24 @@ export default function OrdersPage() {
         <div style={{ marginLeft: 'auto', display: 'flex', gap: '8px', alignItems: 'center', flexShrink: 0 }}>
           {['ADMIN', 'AUTHORIZER', 'FACTORY_MANAGER', 'FACTORY_VIEWER'].includes(userRole) && (
             <button
-              onClick={handleExportCsv}
-              disabled={exportingCsv}
+              onClick={() => handleExportCsv(true)}
+              disabled={!!exportingCsv}
+              title={(isFactoryManager || isFactoryViewer)
+                ? 'Export your assigned IGI Needed (Kira DS) orders in this tab as CSV'
+                : 'Export the IGI Needed (Kira DS) orders in this tab as CSV'}
+              style={{
+                padding: '5px 14px', borderRadius: '20px', fontSize: '12px', fontWeight: 600,
+                cursor: exportingCsv ? 'default' : 'pointer', background: 'var(--bg-card)', color: 'var(--navy)', border: '1px solid var(--navy)',
+                opacity: exportingCsv ? 0.7 : 1, whiteSpace: 'nowrap', flexShrink: 0,
+              }}
+            >
+              {exportingCsv === 'igi' ? 'Exporting…' : '⬇ Export IGI Needed'}
+            </button>
+          )}
+          {['ADMIN', 'AUTHORIZER', 'FACTORY_MANAGER', 'FACTORY_VIEWER'].includes(userRole) && (
+            <button
+              onClick={() => handleExportCsv()}
+              disabled={!!exportingCsv}
               title={EXPORTABLE_STATUSES.includes(statusFilter)
                 ? ((isFactoryManager || isFactoryViewer)
                   ? `Export your assigned ${EXPORT_STATUS_LABELS[statusFilter] || statusFilter} orders as CSV`
@@ -1316,7 +1334,7 @@ export default function OrdersPage() {
                 opacity: exportingCsv ? 0.7 : 1, whiteSpace: 'nowrap', flexShrink: 0,
               }}
             >
-              {exportingCsv ? 'Exporting…' : '⬇ Export CSV'}
+              {exportingCsv === 'all' ? 'Exporting…' : '⬇ Export CSV'}
             </button>
           )}
           <select

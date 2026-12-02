@@ -382,7 +382,7 @@ function buildOrderCsvColumns(restrictForFactory: boolean, salesRepNames?: Map<s
     { header: 'Quote Options', value: (o: Order) => (o.quoteOptions || []).map(q => `${q.label}: ${formatMoney(q.price)}`).join('; '), factoryVisible: false },
     { header: 'Committed Ship Date', value: (o: Order) => o.committedShipDate || '' },
     { header: 'Sales Rep', value: (o: Order) => salesRepNames?.get(o.id) || '', factoryVisible: false },
-    { header: 'Created By', value: (o: Order) => o.salesRepName || o.salesRepEmail || '' },
+    { header: 'Created By', value: (o: Order) => o.salesRepName || o.salesRepEmail || '', factoryVisible: false },
     { header: 'Created Date', value: (o: Order) => o.createdAt ? o.createdAt.toISOString() : '' },
     { header: 'Updated Date', value: (o: Order) => o.updatedAt ? o.updatedAt.toISOString() : '' },
     { header: 'VPO Issued Date', value: (o: Order) => o.vpoIssuedAt ? new Date(o.vpoIssuedAt).toISOString() : '' },
@@ -1492,7 +1492,8 @@ export class OrdersService implements OnModuleInit {
   // Filters shared between the paginated list (findAll) and the per-status
   // tab counts (getStatusCounts) — everything except status/cadSubFilter/
   // stoneSubFilter, which each caller applies on its own terms.
-  private applyCommonFilters(qb: SelectQueryBuilder<Order>, filters: Pick<OrderFilterDto, 'assignedFactory' | 'supplySource' | 'hasCustomerMessage' | 'specialWebOrder' | 'search' | 'dateFrom' | 'dateTo'>): void {
+  private applyCommonFilters(qb: SelectQueryBuilder<Order>, filters: Pick<OrderFilterDto, 'assignedFactory' | 'supplySource' | 'hasCustomerMessage' | 'specialWebOrder' | 'igiNeeded' | 'search' | 'dateFrom' | 'dateTo'>): void {
+    if (filters.igiNeeded === 'true') qb.andWhere(DS_ORDER_SQL('order'), { dsEmail: DS_ORDER_EMAIL });
     if (filters.assignedFactory) qb.andWhere('order.assignedFactory = :assignedFactory', { assignedFactory: filters.assignedFactory });
     if (filters.supplySource) qb.andWhere('order.supplySource = :filterSupplySource', { filterSupplySource: filters.supplySource });
     if (filters.specialWebOrder === 'true') qb.andWhere('order.externalSource = :specialWebSource', { specialWebSource: 'Special Web Order' });
@@ -1730,7 +1731,7 @@ export class OrdersService implements OnModuleInit {
   // FactoryRedactionInterceptor hides everywhere else (pricing, customer
   // identity), plus the reference link, since that's the closest thing to a
   // "reference image" this row has.
-  async exportVpoIssuedCsv(dateFrom?: string, dateTo?: string, user?: { role: string; assignedFactory?: string | null }, orderIds?: string[], status?: OrderStatus): Promise<string> {
+  async exportVpoIssuedCsv(dateFrom?: string, dateTo?: string, user?: { role: string; assignedFactory?: string | null }, orderIds?: string[], status?: OrderStatus, igiNeeded?: boolean): Promise<string> {
     const isFactory = user?.role === UserRole.FACTORY_MANAGER || user?.role === UserRole.FACTORY_VIEWER;
 
     const where: any = {};
@@ -1747,7 +1748,8 @@ export class OrdersService implements OnModuleInit {
         where.vpoIssuedAt = Between(from, to);
       }
     }
-    const orders = await this.orderRepo.find({ where, order: { vpoIssuedAt: 'DESC' } });
+    let orders = await this.orderRepo.find({ where, order: { vpoIssuedAt: 'DESC' } });
+    if (igiNeeded) orders = orders.filter(o => isDsOrder(o));
     return ordersToCsv(orders, buildOrderCsvColumns(isFactory, isFactory ? undefined : await this.resolveSalesRepNames(orders)));
   }
 
@@ -2483,6 +2485,15 @@ export class OrdersService implements OnModuleInit {
       const valid = await this.catalogService.isValidKey(CatalogItemKind.FACTORY, dto.assignedFactory as string);
       if (!valid) throw new BadRequestException(`"${dto.assignedFactory}" is not a known factory.`);
     }
+    // Same for a standalone Stone Supplier pick from the order page.
+    const previousSupplySource = order.supplySource;
+    const supplySourceNewlySet = dto.status === undefined
+      && typeof dto.supplySource === 'string' && dto.supplySource !== ''
+      && dto.supplySource !== previousSupplySource;
+    if (supplySourceNewlySet) {
+      const valid = await this.catalogService.isValidKey(CatalogItemKind.SUPPLY_SOURCE, dto.supplySource as string);
+      if (!valid) throw new BadRequestException(`"${dto.supplySource}" is not a known stone supplier.`);
+    }
 
     Object.assign(order, dto);
     const saved = await this.orderRepo.save(order);
@@ -2495,6 +2506,14 @@ export class OrdersService implements OnModuleInit {
       this.logEvent(id, 'SUPPLIER_ASSIGNED', user, undefined, undefined,
         `Factory: ${saved.assignedFactory}${previousFactory ? ` (changed from ${previousFactory})` : ''} — set from order page`);
       await this.notifyFactoryAssigned(saved, saved.assignedFactory as string);
+    }
+    // Stone supplier picked/changed after the VPO is issued — alert the new
+    // supplier's Stone Managers ("arrange stones"). Mounting-only orders have
+    // no stone to source, so nothing is sent for them.
+    if (supplySourceNewlySet && saved.status === OrderStatus.VPO_ISSUED && needsStoneSupplier(saved)) {
+      this.logEvent(id, 'SUPPLIER_ASSIGNED', user, undefined, undefined,
+        `Supply source: ${saved.supplySource}${previousSupplySource ? ` (changed from ${previousSupplySource})` : ''} — set from order page`);
+      await this.notifyStoneAssigned(saved, saved.supplySource as string);
     }
 
     if (changes.length) {
