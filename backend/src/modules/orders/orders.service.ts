@@ -3229,12 +3229,59 @@ export class OrdersService implements OnModuleInit {
   // went straight onto the factory's portal with no email and no
   // SUPPLIER_ASSIGNED event, so the daily digest skipped it too (PO 1403).
   // This sends the same alert and logs the event so tonight's digest has it.
+  // Same for the stone supplier: if one is already set, its Stone Managers
+  // get the "arrange stones" alert they'd otherwise only get from Assign Supplier.
   async notifyFactoryIfAlreadyAssigned(orderId: string, user?: { id?: string; email: string; role?: string }): Promise<void> {
     const order = await this.orderRepo.findOne({ where: { id: orderId } });
-    if (!order || order.status !== OrderStatus.VPO_ISSUED || !order.assignedFactory) return;
-    this.logEvent(orderId, 'SUPPLIER_ASSIGNED', user, undefined, undefined,
-      `Factory: ${order.assignedFactory} — already set when VPO was issued`);
-    await this.notifyFactoryAssigned(order, order.assignedFactory);
+    if (!order || order.status !== OrderStatus.VPO_ISSUED) return;
+    const stoneSource = needsStoneSupplier(order) ? order.supplySource : null;
+    if (!order.assignedFactory && !stoneSource) return;
+    const parts = [
+      order.assignedFactory ? `Factory: ${order.assignedFactory}` : null,
+      stoneSource ? `Supply source: ${stoneSource}` : null,
+    ].filter(Boolean).join(', ');
+    this.logEvent(orderId, 'SUPPLIER_ASSIGNED', user, undefined, undefined, `${parts} — already set when VPO was issued`);
+    if (order.assignedFactory) await this.notifyFactoryAssigned(order, order.assignedFactory);
+    if (stoneSource) await this.notifyStoneAssigned(order, stoneSource);
+  }
+
+  // In-app notification + "arrange stones" email to every account tagged with
+  // this stone supplier. Shared by assignSupplier() and
+  // notifyFactoryIfAlreadyAssigned().
+  private async notifyStoneAssigned(saved: Order, supplySource: string, stoneUsers?: User[]): Promise<void> {
+    const users = stoneUsers ?? await this.userRepo.find({ where: { assignedSupplySource: supplySource } });
+    await Promise.all(users.map(u =>
+      this.notifRepo.save(this.notifRepo.create({
+        type: NotificationType.STATUS_CHANGED,
+        title: `VPO Issued — ${saved.poNumber}`,
+        message: `Order ${saved.poNumber} is ready — please arrange stones.`,
+        orderId: saved.id,
+        targetUserId: u.id,
+        isPriority: saved.isPriorityCustomer,
+      })),
+    ));
+
+    this.emailService.sendStoneSupplierAssignedAlert({
+      to: users.map(u => u.email).filter(Boolean),
+      poNumber: saved.poNumber,
+      orderType: saved.orderType || '—',
+      orderId: saved.id,
+      isPriorityCustomer: saved.isPriorityCustomer,
+    }).then(sent => {
+      if (sent === false) {
+        this.emailService.sendInternalFailureAlert(
+          'Stone supplier assigned alert failed to send',
+          `Order ${saved.poNumber} (supply source "${supplySource}") — sendStoneSupplierAssignedAlert returned false; see the preceding "Email send failed" log line for the underlying error.`,
+        );
+      }
+    }).catch(err => {
+      this.logger.warn('Stone supplier assigned alert email failed:', err);
+      Sentry.captureException(err);
+      this.emailService.sendInternalFailureAlert(
+        'Stone supplier assigned alert email failed',
+        `Order ${saved.poNumber} (supply source "${supplySource}") — sendStoneSupplierAssignedAlert threw: ${(err as Error)?.message ?? err}`,
+      );
+    });
   }
 
   // Admin/Authorizer only — routes an already-approved (VPO_ISSUED) order to a
@@ -3286,47 +3333,11 @@ export class OrdersService implements OnModuleInit {
       requiresStone ? this.userRepo.find({ where: { assignedSupplySource: supplySource } }) : Promise.resolve([]),
     ]);
 
-    await Promise.all([
-      ...stoneUsers.map(u =>
-        this.notifRepo.save(this.notifRepo.create({
-          type: NotificationType.STATUS_CHANGED,
-          title: `VPO Issued — ${saved.poNumber}`,
-          message: `Order ${saved.poNumber} is ready — please arrange stones.`,
-          orderId: saved.id,
-          targetUserId: u.id,
-          isPriority: saved.isPriorityCustomer,
-        })),
-      ),
-    ]);
-
     await this.notifyFactoryAssigned(saved, factory, factoryUsers);
 
     // No stone to source on a mounting-only order — nothing for a Stone
     // Manager to do, so no alert to send.
-    if (requiresStone) {
-      const stoneEmails = stoneUsers.map(u => u.email).filter(Boolean);
-      this.emailService.sendStoneSupplierAssignedAlert({
-        to: stoneEmails,
-        poNumber: saved.poNumber,
-        orderType: saved.orderType || '—',
-        orderId: saved.id,
-        isPriorityCustomer: saved.isPriorityCustomer,
-      }).then(sent => {
-        if (sent === false) {
-          this.emailService.sendInternalFailureAlert(
-            'Stone supplier assigned alert failed to send',
-            `Order ${saved.poNumber} (supply source "${supplySource}") — sendStoneSupplierAssignedAlert returned false; see the preceding "Email send failed" log line for the underlying error.`,
-          );
-        }
-      }).catch(err => {
-        this.logger.warn('Stone supplier assigned alert email failed:', err);
-        Sentry.captureException(err);
-        this.emailService.sendInternalFailureAlert(
-          'Stone supplier assigned alert email failed',
-          `Order ${saved.poNumber} (supply source "${supplySource}") — sendStoneSupplierAssignedAlert threw: ${(err as Error)?.message ?? err}`,
-        );
-      });
-    }
+    if (requiresStone) await this.notifyStoneAssigned(saved, supplySource!, stoneUsers);
 
     return saved;
   }
