@@ -728,6 +728,22 @@ export class OrdersService implements OnModuleInit {
     } catch (err) {
       this.logger.error('DS note backfill failed:', (err as Error)?.message);
     }
+
+    // Orders already routed to a factory before factoryAlertedFor existed:
+    // mark that factory as already alerted, so finishing Assign Supplier (or
+    // changing only the stone supplier) doesn't email it the order again.
+    // factoryAlertedAt stays null, so none of them land in tonight's digest.
+    try {
+      const res = await this.orderRepo.createQueryBuilder()
+        .update(Order)
+        .set({ factoryAlertedFor: () => '"assignedFactory"' })
+        .where('"assignedFactory" IS NOT NULL AND "factoryAlertedFor" IS NULL')
+        .andWhere('status IN (:...sent)', { sent: [OrderStatus.VPO_ISSUED, OrderStatus.MANUFACTURED, OrderStatus.SHIPPED, OrderStatus.COMPLETED, OrderStatus.REPAIR] })
+        .execute();
+      if (res.affected) this.logger.log(`Factory-alert backfill: marked ${res.affected} order(s) as already sent to their factory`);
+    } catch (err) {
+      this.logger.error('Factory-alert backfill failed:', (err as Error)?.message);
+    }
   }
 
   // For integrations outside this service (e.g. the website cancel API) to
@@ -1829,9 +1845,9 @@ export class OrdersService implements OnModuleInit {
   // wall-clock) a CSV of just those orders, to the same recipients who get
   // the "order assigned to your factory" alert in assignSupplier() (tagged
   // FACTORY_MANAGER users + STANDING_FACTORY_RECIPIENTS). "Assigned today" is
-  // read off the SUPPLIER_ASSIGNED order_event, not vpoIssuedAt — an order
-  // can sit VPO_ISSUED unassigned for days before someone runs
-  // assignSupplier, so vpoIssuedAt alone would misattribute the digest date.
+  // read off order.factoryAlertedAt — when that factory was first sent the
+  // order (see notifyFactoryAssigned) — not vpoIssuedAt, since an order can
+  // sit VPO_ISSUED unassigned for days before someone runs assignSupplier.
   @Cron('0 20 * * *', { timeZone: 'America/New_York' })
   async sendScheduledDailyFactoryDigest(): Promise<void> {
     await this.sendDailyFactoryDigest(new Date());
@@ -1839,13 +1855,15 @@ export class OrdersService implements OnModuleInit {
 
   async sendDailyFactoryDigest(at: Date): Promise<void> {
     const { start, end } = zonedDayBoundsUtc('America/New_York', at);
-    const assignedEvents = await this.eventRepo.find({
-      where: { action: 'SUPPLIER_ASSIGNED', createdAt: Between(start, end) },
-    });
-    if (!assignedEvents.length) return;
-
-    const orderIds = Array.from(new Set(assignedEvents.map(e => e.orderId)));
-    const orders = await this.orderRepo.find({ where: { id: In(orderIds) }, order: { poNumber: 'ASC' } });
+    // Orders whose factory was first sent the "[New Order]" alert today —
+    // not every SUPPLIER_ASSIGNED event, which also fires when only the stone
+    // supplier is set or changed and used to re-list orders the factory
+    // already had from an earlier day.
+    const orders = (await this.orderRepo.find({
+      where: { factoryAlertedAt: Between(start, end), status: Not(OrderStatus.CANCELLED) },
+      order: { poNumber: 'ASC' },
+    })).filter(o => o.assignedFactory && o.assignedFactory === o.factoryAlertedFor);
+    if (!orders.length) return;
 
     const ordersByFactory = new Map<string, Order[]>();
     for (const o of orders) {
@@ -2577,6 +2595,8 @@ export class OrdersService implements OnModuleInit {
       // corrupts reactivateOrder()'s "what to restore to" lookup.
       if (beforeCancel.status === OrderStatus.CANCELLED) return beforeCancel;
       const cancelled = await this.update(id, { status: OrderStatus.CANCELLED, isArchived: true }, user);
+      // If it's ever reactivated into production, the factory is told again.
+      await this.orderRepo.update(id, { factoryAlertedFor: null, factoryAlertedAt: null });
       // Recorded so reactivateOrder() below knows what to restore — this
       // transition previously wasn't logged at all, unlike every other one.
       this.logEvent(id, 'STATUS_CHANGE', user, beforeCancel.status, OrderStatus.CANCELLED);
@@ -2632,6 +2652,8 @@ export class OrdersService implements OnModuleInit {
       const reverted = await this.update(id, {
         status, cadSubStatus: null, sentToCustomer: false, customerEmailApproval: false, vpoIssuedAt: null,
       }, user);
+      // The reissued VPO is a new order for the factory — alert it again then.
+      await this.orderRepo.update(id, { factoryAlertedFor: null, factoryAlertedAt: null });
       this.logEvent(id, 'STATUS_CHANGE', user, existing.status, status, 'Reverted from VPO Issued by Admin');
       return reverted;
     }
@@ -3156,6 +3178,19 @@ export class OrdersService implements OnModuleInit {
   // itself never heard about it. Stone-supplier alerts are not sent here:
   // only assignSupplier() picks a stone supplier.
   private async notifyFactoryAssigned(saved: Order, factory: string, factoryUsers?: User[]): Promise<void> {
+    // Once per factory per VPO. The claim is a conditional UPDATE so two
+    // near-simultaneous calls (e.g. VPO issue + Assign Supplier) can't both
+    // send. Use Resend Factory Alert to deliberately send it again.
+    const claim = await this.orderRepo.createQueryBuilder()
+      .update(Order)
+      .set({ factoryAlertedFor: factory, factoryAlertedAt: new Date() })
+      .where('id = :id', { id: saved.id })
+      .andWhere('"factoryAlertedFor" IS DISTINCT FROM :factory', { factory })
+      .execute();
+    if (!claim.affected) {
+      this.logger.log(`Factory alert for ${saved.poNumber} skipped — "${factory}" was already sent this order.`);
+      return;
+    }
     const users = factoryUsers ?? await this.userRepo.find({ where: { assignedFactory: factory } });
     await Promise.all([
       ...users.map(u =>

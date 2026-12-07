@@ -290,6 +290,18 @@ export class Order {
   @Column({ type: 'timestamp', nullable: true })
   vpoIssuedAt: Date | null;
 
+  // Which factory has already been sent the "[New Order] issued to your
+  // factory" email for this VPO, and when. Stops the same factory getting it
+  // twice (e.g. VPO issued with the factory pre-set, then Assign Supplier run
+  // later just to add the stone supplier), and drives the nightly "Orders
+  // Assigned Today" digest. Cleared when the order goes back to CAD or is
+  // cancelled, so a reissued VPO alerts the factory again.
+  @Column({ type: 'varchar', nullable: true })
+  factoryAlertedFor: string | null;
+
+  @Column({ type: 'timestamp', nullable: true })
+  factoryAlertedAt: Date | null;
+
   // When the order transitioned to COMPLETED — COMPLETED has no outgoing
   // transitions (see ALLOWED_TRANSITIONS), so unlike vpoIssuedAt this is
   // write-once and never reset.
