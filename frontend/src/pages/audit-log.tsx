@@ -27,6 +27,7 @@ const ACTION_LABELS: Record<string, string> = {
   CAD_UPLOADED: 'CAD Uploaded',
   STONE_RECEIVED: 'Stone Received',
   EMAIL_REPLY: 'Customer Email Reply',
+  FILE_NOT_ATTACHED: 'Website File Not Attached',
 };
 
 const inputStyle: React.CSSProperties = {

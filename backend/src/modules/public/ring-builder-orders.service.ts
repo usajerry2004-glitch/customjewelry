@@ -9,6 +9,7 @@ import { Order, OrderStatus } from '../../database/entities/order.entity';
 import { User, UserRole } from '../../database/entities/user.entity';
 import { CadFile, CadFileStatus } from '../../database/entities/cad-file.entity';
 import { Notification, NotificationType } from '../../database/entities/notification.entity';
+import { OrderEvent } from '../../database/entities/order-event.entity';
 import { EmailService } from '../email/email.service';
 import { SpacesService } from '../spaces/spaces.service';
 import { OrdersService } from '../orders/orders.service';
@@ -145,22 +146,100 @@ function safeDecode(s: string): string {
   try { return decodeURIComponent(s); } catch { return s; }
 }
 
+// One file the website sent with an item: a link to download, or the file's
+// bytes inline (base64 / data: URL).
+interface ReferenceFileSource { url?: string; data?: string; name?: string; contentType?: string }
+
+// Field names the website's builders (Ring Builder, Eternity Builder, ...)
+// have used or may use for files. Each may be a string, an array of strings,
+// or objects like { url, name } / { data, filename, contentType }.
+const FILE_FIELDS = [
+  'imageUrl', 'imageUrls', 'fileUrl', 'fileUrls', 'files', 'attachments',
+  'stl', 'stlUrl', 'stlUrls', 'stlFile', 'stlFiles', 'stlFileUrl', 'stlFileUrls',
+  'model', 'modelUrl', 'modelUrls', 'modelFile', 'modelFileUrl', 'modelFiles',
+  'cadUrl', 'cadFile', 'cadFileUrl', 'cadFiles', 'designFile', 'designFileUrl', 'designFiles',
+  'downloadUrl', 'downloadUrls', 'assetUrl', 'assetUrls',
+];
+// A link anywhere else in the item counts as a file if it ends in one of these.
+const FILE_EXT_RE = /\.(stl|3dm|obj|glb|gltf|step|stp|ply|fbx|zip|pdf)(\?|#|$)/i;
+
+function toSource(v: unknown): ReferenceFileSource | null {
+  if (typeof v === 'string') {
+    const s = v.trim();
+    if (!s) return null;
+    if (/^(https?:|data:)/i.test(s) || s.startsWith('/')) return { url: s };
+    // Bare base64 (long, no spaces) — the bytes themselves.
+    if (s.length > 200 && /^[A-Za-z0-9+/=\r\n]+$/.test(s)) return { data: s };
+    return null;
+  }
+  if (v && typeof v === 'object') {
+    const o = v as Record<string, unknown>;
+    const pick = (...keys: string[]) => keys.map(k => o[k]).find(x => typeof x === 'string' && (x as string).trim()) as string | undefined;
+    const url = pick('url', 'href', 'src', 'fileUrl', 'downloadUrl', 'link');
+    const data = pick('data', 'base64', 'content', 'fileData');
+    const name = pick('name', 'filename', 'fileName', 'originalName');
+    const contentType = pick('contentType', 'mimeType', 'mimetype', 'type');
+    if (url) return { ...toSource(url), name, contentType };
+    if (data) return { data, name, contentType };
+  }
+  return null;
+}
+
+// Just the file fields of an object (used for cart-level files).
+function pickFileFields(o: Record<string, unknown>): Record<string, unknown> {
+  return Object.fromEntries(FILE_FIELDS.filter(f => o[f] != null).map(f => [f, o[f]]));
+}
+
+function originOf(url?: string): string | undefined {
+  try { return url ? new URL(url).origin : undefined; } catch { return undefined; }
+}
+
+// Every file source on an item, from the known fields plus any file-looking
+// link nested anywhere else in it (e.g. item.design.stl.link), deduped.
+function collectFileSources(item: Record<string, unknown>): ReferenceFileSource[] {
+  const out: ReferenceFileSource[] = [];
+  const add = (v: unknown) => {
+    for (const x of Array.isArray(v) ? v : [v]) { const s = toSource(x); if (s) out.push(s); }
+  };
+  for (const f of FILE_FIELDS) if (item[f] != null) add(item[f]);
+  const walk = (v: unknown, depth: number) => {
+    if (depth > 4 || v == null) return;
+    if (typeof v === 'string') { if (/^https?:/i.test(v) && FILE_EXT_RE.test(v)) add(v); return; }
+    if (Array.isArray(v)) { v.forEach(x => walk(x, depth + 1)); return; }
+    if (typeof v === 'object') for (const [k, x] of Object.entries(v)) if (k !== 'referenceWeblink') walk(x, depth + 1);
+  };
+  walk(item, 0);
+  const seen = new Set<string>();
+  return out.filter(s => {
+    if (s.url?.startsWith('data:') && s.url.length < 64) return false;
+    const key = s.url || `data:${(s.data || '').slice(0, 64)}:${s.data?.length}`;
+    if (seen.has(key)) return false;
+    seen.add(key);
+    return true;
+  });
+}
+
 @Injectable()
 export class RingBuilderOrdersService implements OnApplicationBootstrap {
   private readonly logger = new Logger(RingBuilderOrdersService.name);
   private readonly frontendUrl: string;
+  // Website address that relative file links ("/uploads/x.stl") are resolved
+  // against; falls back to the item's referenceWeblink origin when unset.
+  private readonly fileBaseUrl: string | undefined;
 
   constructor(
     @InjectRepository(Order)        private readonly orderRepo: Repository<Order>,
     @InjectRepository(User)         private readonly userRepo: Repository<User>,
     @InjectRepository(CadFile)      private readonly cadRepo: Repository<CadFile>,
     @InjectRepository(Notification) private readonly notifRepo: Repository<Notification>,
+    @InjectRepository(OrderEvent)   private readonly eventRepo: Repository<OrderEvent>,
     private readonly emailService: EmailService,
     private readonly spacesService: SpacesService,
     private readonly ordersService: OrdersService,
     config: ConfigService,
   ) {
     this.frontendUrl = (config.get('FRONTEND_URL', 'http://localhost:3000') as string).split(',')[0].trim();
+    this.fileBaseUrl = (config.get('RING_BUILDER_FILE_BASE_URL') as string | undefined)?.trim() || undefined;
   }
 
   private trackingUrl(token: string): string {
@@ -304,20 +383,48 @@ export class RingBuilderOrdersService implements OnApplicationBootstrap {
   // `label` (1-based position among this item's images) just distinguishes
   // filenames when there's more than one angle — it has no effect on how the
   // file is categorized or displayed.
-  private async saveReferenceImage(order: Order, imageUrl: string, uploadedBy: string, label = 1): Promise<void> {
+  private async saveReferenceImage(order: Order, source: ReferenceFileSource, uploadedBy: string, label = 1, baseUrl?: string): Promise<void> {
+    const shown = source.url ? source.url.slice(0, 300) : `inline file${source.name ? ` "${source.name}"` : ''}`;
     try {
-      // Hard cap so one slow/hung image host can't stall anything else.
-      const res = await fetch(imageUrl, { signal: AbortSignal.timeout(20000) });
-      if (!res.ok) throw new Error(`Fetch failed with status ${res.status}`);
-      const buffer = Buffer.from(await res.arrayBuffer());
-      if (buffer.length > MAX_REFERENCE_FILE_BYTES) {
-        throw new Error(`File is ${(buffer.length / 1048576).toFixed(1)} MB, over the ${MAX_REFERENCE_FILE_BYTES / 1048576} MB limit`);
+      let buffer: Buffer;
+      let contentType: string;
+      let originalName: string;
+      if (source.url && !source.url.startsWith('data:')) {
+        // A path like "/uploads/ring.stl" is resolved against the website's
+        // own address — never fetched as-is, which can't work from here.
+        let url = source.url;
+        if (url.startsWith('/')) {
+          if (!baseUrl) throw new Error('relative link with no website address to resolve it against');
+          url = new URL(url, baseUrl).toString();
+        }
+        // STLs can be large and this runs after we've replied, so allow longer
+        // than a preview image; still capped so a hung host can't stall forever.
+        const res = await fetch(url, { signal: AbortSignal.timeout(120000), headers: { 'User-Agent': 'JewelFlow/1.0' } });
+        if (!res.ok) throw new Error(`download failed (HTTP ${res.status})`);
+        buffer = Buffer.from(await res.arrayBuffer());
+        // Any file type is accepted (images, STL, 3DM, OBJ, PDF, ...). Keep the
+        // file's real name and type instead of assuming it's a JPEG — an STL
+        // saved as ".jpg" downloads as a broken image.
+        contentType = (source.contentType || res.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
+        originalName = source.name?.trim() || referenceFileName(url, res.headers.get('content-disposition'), contentType, label);
+      } else {
+        // Bytes sent inline: a data: URL or plain base64.
+        const m = /^data:([^;,]*)(;base64)?,(.*)$/s.exec(source.url || '');
+        const raw = m ? m[3] : (source.data || '');
+        buffer = m && !m[2] ? Buffer.from(safeDecode(raw), 'utf8') : Buffer.from(raw.replace(/^data:[^,]*,/, ''), 'base64');
+        if (!buffer.length) throw new Error('inline file was empty');
+        contentType = (source.contentType || m?.[1] || 'application/octet-stream').trim() || 'application/octet-stream';
+        originalName = source.name?.trim().replace(/[\/:*?"<>|\x00-\x1f]/g, '_')
+          || `ring-builder-file-${label}${EXT_BY_CONTENT_TYPE[contentType.toLowerCase()] || ''}`;
       }
-      // Any file type is accepted (images, STL, 3DM, OBJ, PDF, ...). Keep the
-      // file's real name and type instead of assuming it's a JPEG — an STL
-      // saved as ".jpg" downloads as a broken image.
-      const contentType = (res.headers.get('content-type') || 'application/octet-stream').split(';')[0].trim();
-      const originalName = referenceFileName(imageUrl, res.headers.get('content-disposition'), contentType, label);
+      if (buffer.length > MAX_REFERENCE_FILE_BYTES) {
+        throw new Error(`file is ${(buffer.length / 1048576).toFixed(1)} MB, over the ${MAX_REFERENCE_FILE_BYTES / 1048576} MB limit`);
+      }
+      // A name with no extension (e.g. "design") gets one from its type, so it
+      // downloads as something the CAD software will open.
+      if (!/\.[a-z0-9]{1,8}$/i.test(originalName) && EXT_BY_CONTENT_TYPE[contentType.toLowerCase()]) {
+        originalName += EXT_BY_CONTENT_TYPE[contentType.toLowerCase()];
+      }
       const uploaded = await this.spacesService.uploadWithThumbnail(buffer, 'customer-uploads', originalName, contentType);
       await this.cadRepo.save(this.cadRepo.create({
         orderId:       order.id,
@@ -331,7 +438,16 @@ export class RingBuilderOrdersService implements OnApplicationBootstrap {
         status: CadFileStatus.UPLOADED,
       }));
     } catch (err) {
-      this.logger.warn(`Failed to save Ring Builder reference file ${label} (${imageUrl}) for ${order.poNumber}:`, err);
+      const reason = (err as Error)?.message || String(err);
+      this.logger.warn(`Failed to save Ring Builder reference file ${label} (${shown}) for ${order.poNumber}: ${reason}`);
+      // Shown in the order's activity history, so staff know a file the
+      // website sent is missing instead of it vanishing silently.
+      await this.eventRepo.save(this.eventRepo.create({
+        orderId: order.id,
+        userEmail: 'system',
+        action: 'FILE_NOT_ATTACHED',
+        note: `Website file could not be attached: ${shown} — ${reason}`,
+      })).catch(() => {});
     }
   }
 
@@ -423,17 +539,24 @@ export class RingBuilderOrdersService implements OnApplicationBootstrap {
       }));
       newlyCreated.push(order);
 
-      // imageUrl (legacy single-image field) plus imageUrls (multi-angle),
-      // deduped so a client sending the same URL in both doesn't double it up.
-      // fileUrls carries any other reference files (STL, 3DM, PDF, ...); all
-      // three lists are saved the same way.
-      const imageUrls = Array.from(new Set([item.imageUrl, ...(item.imageUrls || []), ...(item.fileUrls || [])]
-        .filter((u): u is string => typeof u === 'string' && u.trim() !== '')));
+      // Preview images and design files (STL, 3DM, ...) from whichever field
+      // the website's builder put them in — Ring Builder uses imageUrls /
+      // fileUrls, but other builders (e.g. Eternity Builder) have sent STLs
+      // under other names, which used to be silently ignored. A single-item
+      // cart also picks up files sent at the cart level.
+      const sources = collectFileSources({
+        ...(dto.items.length === 1 ? pickFileFields(dto as unknown as Record<string, unknown>) : {}),
+        ...(item as unknown as Record<string, unknown>),
+      });
+      // Field names only (no values), so a builder sending files under a name
+      // we don't read yet shows up in the logs.
+      this.logger.log(`Ring Builder item ${item.externalOrderId} (${dto.source || 'no source'}): fields [${Object.keys(item).join(', ')}], ${sources.length} file(s) found`);
+      const baseUrl = this.fileBaseUrl || originOf(item.referenceWeblink);
       // Not awaited: downloading the website's preview images used to happen
       // before we replied, so a slow image host pushed the request past the
       // gateway timeout (HTTP 504) even though the order was already saved.
-      // saveReferenceImage never throws, so a failure here just means no image.
-      void Promise.all(imageUrls.map((url, i) => this.saveReferenceImage(order, url, customer.email, i + 1)));
+      // saveReferenceImage never throws; a failure is noted on the order.
+      void Promise.all(sources.map((s, i) => this.saveReferenceImage(order, s, customer.email, i + 1, baseUrl)));
 
       results.push({
         externalOrderId: item.externalOrderId,
