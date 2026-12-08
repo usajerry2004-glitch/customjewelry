@@ -179,22 +179,6 @@ Copy `backend/.env.example` to `backend/.env`. Variables the code reads:
 
 Never commit `.env` — production values live in the DigitalOcean App Platform settings.
 
-### Seed accounts (local/dev only)
-
-Created on first boot if missing. Passwords can be overridden with `SEED_<ROLE>_PASSWORD`.
-
-| Role | Email | Default password |
-|---|---|---|
-| Admin | admin@kirajewels.one | KiRa@Admin#2025! |
-| Sales Rep | sales@kirajewels.one | KiRa@Sales#2025! |
-| Authorizer | authorizer@kirajewels.one | KiRa@Auth#2025! |
-| CAD Designer | cad@kirajewels.one | KiRa@CadDesign#2025! |
-| Factory Manager | factory@kirajewels.one | KiRa@Factory#2025! |
-| Stone Manager | stone@kirajewels.one | KiRa@Stone#2025! |
-| Customer | customer@example.com | KiRa@Customer#2025! |
-
-> `synchronize: true` (also in production) means new entity columns are created when the backend boots. If a newly added field 500s with "column does not exist", restart the backend first.
-
 ---
 
 ## 🚀 Deployment
