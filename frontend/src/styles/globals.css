@@ -1015,7 +1015,7 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
 @media (min-width: 769px) {
   .admin-topbar { flex-wrap: wrap; row-gap: 8px !important; }
   .topbar-left { flex: 1 1 320px; }
-  .topbar-right { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; row-gap: 6px; }
+  .topbar-right { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; row-gap: 6px; flex-shrink: 1 !important; max-width: 100%; min-width: 0; }
   .topbar-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
 }
 /* Below 1280px the inline search box doesn't fit beside the title and the
@@ -1024,6 +1024,16 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .topbar-search-desktop { display: none !important; }
   .topbar-search-mobile-btn { display: flex !important; }
   .topbar-title { font-size: 24px !important; }
+  .topbar-user-name { display: none !important; }
   .topbar-actions button,
   .topbar-actions a { font-size: 11.5px !important; padding: 6px 10px !important; }
+}
+/* Around 1000-1100px (13" MacBook at default scaling) tighten the action row a
+   little more so actions + search + bell + avatar + sign out stay on one row. */
+@media (min-width: 769px) and (max-width: 1100px) {
+  .admin-topbar { padding-left: 20px !important; padding-right: 20px !important; }
+  .topbar-right { gap: 8px !important; }
+  .topbar-actions { gap: 6px !important; }
+  .topbar-actions button,
+  .topbar-actions a { font-size: 11px !important; padding: 5px 8px !important; }
 }

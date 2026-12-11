@@ -30,6 +30,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children, title, subtitle,
   const [notifs, setNotifs] = useState<Notification[]>([]);
   const [unread, setUnread] = useState(0);
   const [showNotifs, setShowNotifs] = useState(false);
+  const [notifsLoading, setNotifsLoading] = useState(false);
   const [showNotifPrefs, setShowNotifPrefs] = useState(false);
   const [prefs, setPrefs] = useState<{ emailNotificationsEnabled: boolean; notifyPriorityOnly: boolean; mutedOrderIds: string[] } | null>(null);
   const [prefsLoading, setPrefsLoading] = useState(false);
@@ -187,18 +188,27 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children, title, subtitle,
     return () => clearInterval(t);
   }, []);
 
-  const openNotifs = async () => {
-    if (!showNotifs) {
-      try {
-        const res = await apiFetch(`${API}/notifications`);
-        if (res.ok) {
-          const list: Notification[] = await res.json();
-          setNotifs(list);
-          setUnread(list.filter(n => !n.isRead).length);
-        }
-      } catch {}
-    }
-    setShowNotifs(v => !v);
+  // Open the panel immediately (showing the last loaded list, or "Loading…"),
+  // then refresh it in the background. It used to wait for the full fetch
+  // first, which took seconds for users with hundreds of unread notifications.
+  const openNotifs = () => {
+    const opening = !showNotifs;
+    setShowNotifs(opening);
+    if (!opening) return;
+    setNotifsLoading(true);
+    apiFetch(`${API}/notifications`)
+      .then(async res => {
+        if (!res.ok) return;
+        const list: Notification[] = await res.json();
+        setNotifs(list);
+        // The server caps the unread list (see NotificationsService.findAll),
+        // so only trust this count when it's below the cap; otherwise keep the
+        // exact count from /notifications/unread-count.
+        const u = list.filter(n => !n.isRead).length;
+        if (u < 200) setUnread(u);
+      })
+      .catch(() => {})
+      .finally(() => setNotifsLoading(false));
   };
 
   const markAllRead = async () => {
@@ -457,7 +467,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children, title, subtitle,
                   ) : (
                   <div style={{ maxHeight: '320px', overflowY: 'auto' }}>
                     {notifs.length === 0 ? (
-                      <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>No notifications</div>
+                      <div style={{ padding: '24px', textAlign: 'center', color: 'var(--text-muted)', fontSize: '13px' }}>{notifsLoading ? 'Loading…' : 'No notifications'}</div>
                     ) : notifs.map(n => {
                       const typeIcon: Record<string, string> = {
                         CAD_UPLOADED: '📐', CAD_SENT_FOR_APPROVAL: '📤', CAD_APPROVED: '✅', CAD_REJECTED: '❌',

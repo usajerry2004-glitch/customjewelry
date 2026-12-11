@@ -73,7 +73,9 @@ export class NotificationsService {
       return qb.orderBy('n.createdAt', 'DESC');
     };
     const [unread, read] = await Promise.all([
-      base().andWhere('n.isRead = :r', { r: false }).getMany(),
+      // Capped: a user with hundreds of unread notifications made the bell
+      // take seconds to open. The badge count comes from unreadCount().
+      base().andWhere('n.isRead = :r', { r: false }).take(200).getMany(),
       base().andWhere('n.isRead = :r', { r: true }).take(50).getMany(),
     ]);
     return [...unread, ...read].sort((a, b) => +new Date(b.createdAt) - +new Date(a.createdAt));
