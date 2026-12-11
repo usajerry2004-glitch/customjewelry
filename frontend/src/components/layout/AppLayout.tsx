@@ -282,7 +282,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children, title, subtitle,
           gap: '10px',
           position: 'relative',
         }}>
-          <div style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
+          <div className="topbar-left" style={{ display: 'flex', alignItems: 'center', gap: '12px', minWidth: 0 }}>
             {/* Hamburger */}
             <button
               className="hamburger-btn"
@@ -351,7 +351,7 @@ export const AppLayout: React.FC<AppLayoutProps> = ({ children, title, subtitle,
             )}
           </div>
 
-          <div style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
+          <div className="topbar-right" style={{ display: 'flex', gap: '10px', alignItems: 'center', flexShrink: 0 }}>
             {actions && <div className="topbar-actions" style={{ display: 'flex', gap: '8px', alignItems: 'center' }}>{actions}</div>}
 
             {/* Mobile search icon — only visible below 768px, opens a full-width overlay */}

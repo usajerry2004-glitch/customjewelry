@@ -1005,3 +1005,25 @@ html { -webkit-text-size-adjust: 100%; text-size-adjust: 100%; }
   .main-content-pad,
   .customer-layout-main { padding-bottom: 88px !important; }
 }
+
+/* ── Topbar on laptop widths (e.g. 13" MacBook) ─────────────────────────
+   Pages with many action buttons (order detail: CAD Brief / Job Bag / Mute /
+   Resend Factory Alert / Delete) used to squeeze the back button, PO title and
+   search box into each other. The topbar now wraps: title block keeps its
+   room on the first row, actions + bell + user drop to a second row when they
+   don't fit, and nothing overlaps at any width. */
+@media (min-width: 769px) {
+  .admin-topbar { flex-wrap: wrap; row-gap: 8px !important; }
+  .topbar-left { flex: 1 1 320px; }
+  .topbar-right { flex-wrap: wrap; justify-content: flex-end; margin-left: auto; row-gap: 6px; }
+  .topbar-actions { flex-wrap: wrap; justify-content: flex-end; row-gap: 6px; }
+}
+/* Below 1280px the inline search box doesn't fit beside the title and the
+   order actions — use the 🔍 button (opens the full-width search overlay). */
+@media (min-width: 769px) and (max-width: 1280px) {
+  .topbar-search-desktop { display: none !important; }
+  .topbar-search-mobile-btn { display: flex !important; }
+  .topbar-title { font-size: 24px !important; }
+  .topbar-actions button,
+  .topbar-actions a { font-size: 11.5px !important; padding: 6px 10px !important; }
+}
