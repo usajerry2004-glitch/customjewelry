@@ -12,6 +12,7 @@ import { PublicOrdersController } from './public-orders.controller';
 import { PublicOrdersService } from './public-orders.service';
 import { RingBuilderOrdersController } from './ring-builder-orders.controller';
 import { RingBuilderOrdersService } from './ring-builder-orders.service';
+import { SheetsOrdersController } from './sheets-orders.controller';
 import { OrdersModule } from '../orders/orders.module';
 
 @Module({
@@ -25,7 +26,7 @@ import { OrdersModule } from '../orders/orders.module';
       limits:  { fileSize: 200 * 1024 * 1024, files: 10 },
     }),
   ],
-  controllers: [PublicOrdersController, RingBuilderOrdersController],
+  controllers: [PublicOrdersController, RingBuilderOrdersController, SheetsOrdersController],
   providers: [PublicOrdersService, RingBuilderOrdersService],
   exports: [PublicOrdersService],
 })
