@@ -329,6 +329,15 @@ export class EmailService {
     });
   }
 
+  // Short feedback invitation added to the order confirmation emails.
+  private feedbackBlock(): string {
+    return `
+        <div style="margin-top:24px;padding:14px 16px;background:#FAF7F0;border:1px solid #EEE5D3;border-radius:8px;font-size:13px;color:#4A5968">
+          We'd love to hear how we're doing. Share your experience in our quick
+          <a href="https://www.kirajewels.one/feedback" style="color:#A67C2E;font-weight:600">feedback form</a>.
+        </div>`;
+  }
+
   async sendOrderConfirmedToCustomer(opts: {
     to: string;
     poNumber: string;
@@ -345,6 +354,7 @@ export class EmailService {
         <p>Great news — we received your order request and our CAD design team couldn't be more excited! We'll notify you as soon as the design is ready for your review.</p>
         ${orderCard(opts.poNumber, opts.customerName, opts.orderType)}
         <a href="${this.orderUrl(opts.orderId)}" style="${btnStyle('#1A2740')}">View Order →</a>
+        ${this.feedbackBlock()}
       `),
     });
   }
@@ -367,6 +377,7 @@ export class EmailService {
         <p>Thank you for placing your custom jewelry order with Kira Custom Jewelry. Our team has received it and will review it shortly. You'll receive another email once it's confirmed and our design team begins work.</p>
         ${orderCard(opts.poNumber, opts.customerName, opts.orderType)}
         <a href="${trackLink}" style="${btnStyle('#C09B58')}">Track Your Order →</a>
+        ${this.feedbackBlock()}
         <p style="margin-top:20px;font-size:12px;color:#9CA3AF">If you have any questions, please contact your sales representative.</p>
       `),
     });
